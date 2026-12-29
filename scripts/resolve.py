@@ -202,7 +202,8 @@ def main(argv):
     ap.add_argument("--patch-source", required=True, help="checkout of the patch repository")
     ap.add_argument("--workspace", required=True, help="checkout of the LoopWorkspace fork, submodules included")
     ap.add_argument("--branch", required=True, help="branch of the fork being customized: main, dev or next-dev")
-    ap.add_argument("--select", default="", help="comma-separated names; empty = status")
+    ap.add_argument("--mode", choices=("status", "set"), help="default: set if --select has names, else status")
+    ap.add_argument("--select", default="", help="comma-separated names; empty with --mode set removes all")
     ap.add_argument("--state", help="lnl-customizations.json from the branch, if present")
     ap.add_argument("--summary", help="file to append the markdown summary to")
     ap.add_argument("--builder-commit", default="")
@@ -222,7 +223,7 @@ def main(argv):
     ws = os.path.abspath(args.workspace)
     summary = args.summary
 
-    if args.select.strip() == "":
+    if (args.mode or ("set" if args.select.strip() else "status")) == "status":
         base = own_patch_files(ws)
         lines = status(catalog, args.branch, ws, args.patch_source, installed_names, base)
         if summary:
@@ -249,7 +250,7 @@ def main(argv):
         if name not in covered_names and name not in [f["name"] for f in failed]:
             failed.append({"name": name, "reason": "no variant covers it"})
 
-    note = "Selection applied" if not failed else "Selection NOT applied. Fix the items below and run again."
+    note = ("Selection applied" if requested else "All customizations removed") if not failed else "Selection NOT applied. Fix the items below and run again."
     if failed:
         for f in failed:
             print(f"::error::{f['name']}: {f['reason']}")
@@ -279,9 +280,13 @@ def main(argv):
         "builder_commit": args.builder_commit,
         "patch_commit": args.patch_commit,
     }
-    with open(os.path.join(ws, STATE_FILE), "w", encoding="utf-8") as fh:
-        json.dump(new_state, fh, indent=2)
-        fh.write("\n")
+    state_path = os.path.join(ws, STATE_FILE)
+    if requested:
+        with open(state_path, "w", encoding="utf-8") as fh:
+            json.dump(new_state, fh, indent=2)
+            fh.write("\n")
+    elif os.path.exists(state_path):
+        os.remove(state_path)
 
     if summary:
         write_summary(summary, catalog, args.branch, None, requested, [], "set", note)

@@ -117,6 +117,12 @@ resolve --select "no_auth" >/dev/null 2>&1
 pass_or_fail "ci_scripts left as it was" test -z "$(git -C "$WS" status --porcelain -- ci_scripts)"
 reset_ws
 
+# 9. an empty set removes the builder's files
+resolve --mode set --select "no_auth" >/dev/null 2>&1
+resolve --mode set --select "" >/dev/null 2>&1; check "remove all exits 0" 0 $?
+pass_or_fail "remove all leaves no builder files" test -z "$(ls "$WS/patches" 2>/dev/null | grep '^lnl-')$(ls "$STATE" 2>/dev/null)"
+reset_ws
+
 echo
 if [ $fails -eq 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; fi
 exit $fails
