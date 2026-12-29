@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for the form, selection and migration logic. Needs no checkout."""
+"""Checks for scripts/selection.py and scripts/strip_lnl.py. Needs no checkout."""
 
 import json
 import os
@@ -9,8 +9,6 @@ import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-import form  # noqa: E402
-import make_workflow  # noqa: E402
 import selection  # noqa: E402
 import strip_lnl  # noqa: E402
 
@@ -20,6 +18,7 @@ with open(os.path.join(ROOT, "catalog.json"), encoding="utf-8") as fh:
 SCRIPT = "https://raw.githubusercontent.com/loopandlearn/lnl-scripts/main/CustomizationSelect.sh"
 CALL = f'  /bin/bash -c "$(curl -fsSL \\\n  {SCRIPT})" \\\n'
 RAW = "https://raw.githubusercontent.com/loopandlearn/customization/"
+KEEP = {"keep": True}
 
 
 def curl(path):
@@ -74,81 +73,47 @@ class Compose(unittest.TestCase):
         with open(os.path.join(self.tmp.name, rel), "w", encoding="utf-8") as out:
             out.write(text)
 
-    def install(self, *names):
-        self.write("lnl-customizations.json", json.dumps({"selection": list(names)}))
+    def names(self, inputs):
+        return selection.compose(inputs, CATALOG, self.tmp.name)[0]
 
-    def form(self, repo="me/LoopWorkspace", branch="main"):
-        """Return (inputs as GitHub sends them for the untouched form, form text)."""
-        names, state = selection.current(CATALOG, self.tmp.name, repo, branch)
-        text = make_workflow.render_form(CATALOG, names, state, repo, branch)
-        return {"form_state": state, **{n: n in names for n in form.boxes(text)}}, text
-
-    def submit(self, inputs, repo="me/LoopWorkspace", branch="main"):
-        return selection.compose(inputs, CATALOG, self.tmp.name, repo, branch)[:2]
-
-    def form_stops(self, text, *args, **kwargs):
+    def stops(self, inputs, text):
         with self.assertRaises(selection.Stop) as ctx:
-            self.submit(*args, **kwargs)
+            self.names(inputs)
         self.assertIn(text, str(ctx.exception))
 
-    def test_form_follows_the_boxes(self):
-        self.assertEqual(self.submit(self.form()[0]), ("status", []))
-        self.install("no_auth", "profiles")
-        inputs, text = self.form()
-        self.assertEqual(text.count("default: true"), 2)
-        self.assertIn('TARGET_REPO: "me/LoopWorkspace"\n      TARGET_BRANCH: "main"\n', text)
-        self.assertEqual(self.submit(inputs), ("set", ["no_auth", "profiles"]))
-        self.assertEqual(self.submit({**inputs, "now_line": True, "no_auth": False}), ("set", ["now_line", "profiles"]))
-        self.assertEqual(self.submit({**inputs, "profiles": False, "no_auth": False}), ("set", []))
+    def test_boxes(self):
+        self.assertEqual(self.names({"profiles": True, "no_auth": True, "now_line": False}), ["no_auth", "profiles"])
+        self.assertEqual(self.names({"target_repo": "", "target_branch": "main", "keep": False}), [])
+        self.stops({"no_auth": True, "xdrip_cgm": True}, "xdrip_cgm")
 
-    def test_no_placeholder_is_left(self):
-        for text in (self.form()[1], make_workflow.render_refresh("me/LoopWorkspace", "main")):
-            self.assertNotIn("@@", text)
-
-    def test_old_form_stops(self):
-        self.install("no_auth")
-        inputs, _ = self.form()
-        self.form_stops("Reload", inputs, branch="dev")
-        self.form_stops("Reload", inputs, repo="you/LoopWorkspace")
-        self.write("patches/lnl-01-no_auth.patch", "")
-        self.form_stops("Reload", inputs)
-        inputs, _ = self.form()
-        self.install("no_auth", "profiles")
-        self.form_stops("Reload", inputs)
-
-    def test_form_moves_old_commands(self):
+    def test_keep_joins_installed_and_old_commands(self):
+        self.write("lnl-customizations.json", json.dumps({"selection": ["basal_lock"], "installed": []}))
+        self.assertEqual(self.names(KEEP), ["basal_lock"])
         self.write(strip_lnl.BUILD_FILES[0], CALL + "  now_line\n")
-        self.install("no_auth")
-        self.assertEqual(self.submit(self.form()[0]), ("set", ["no_auth", "now_line"]))
-        self.write(strip_lnl.BUILD_FILES[0], CALL + "  xdrip_cgm\n")
-        self.form_stops("xdrip_cgm", {"form_state": "any"})
+        self.assertEqual(self.names(KEEP), ["now_line", "basal_lock"])
+        self.assertEqual(self.names({**KEEP, "no_auth": True}), ["now_line", "basal_lock"])
 
-    def test_names_from_the_branch_are_checked(self):
-        for name in ("x:\n        default: true", "a b", ""):
-            self.install(name)
-            with self.assertRaises(selection.Stop):
-                self.form()
-        with self.assertRaises(ValueError):
-            make_workflow.render_form(CATALOG, [], "0", "me/LoopWorkspace", "${{ secrets.X }}")
+    def test_old_commands_block_a_new_selection(self):
+        self.write(strip_lnl.BUILD_FILES[0], CALL + "  now_line\n")
+        self.stops({"no_auth": True}, "only keep")
+        self.assertEqual(self.names({}), [])
 
-    def test_removed_from_catalog(self):
-        self.install("gone", "no_auth")
-        inputs, text = self.form()
-        self.assertIn("gone (no longer available", text)
-        self.form_stops("gone", inputs)
-        self.assertEqual(self.submit({**inputs, "gone": False}), ("set", ["no_auth"]))
+    def test_unsupported_name_stops(self):
+        self.write(strip_lnl.BUILD_FILES[1], CALL + "  xdrip_cgm\n")
+        self.stops(KEEP, "xdrip_cgm")
+        self.stops({"no_auth": True}, "xdrip_cgm")
 
     def test_different_workflows_stop(self):
         self.write(strip_lnl.BUILD_FILES[0], CALL + "  now_line\n")
         self.write(strip_lnl.BUILD_FILES[1], CALL + "  no_auth\n")
-        self.form_stops("different customizations", {"form_state": "any"})
+        self.stops(KEEP, "different customizations")
 
-    def test_unclear_state_stops(self):
+    def test_keep_stops_when_installed_set_is_unclear(self):
+        self.assertEqual(self.names(KEEP), [])
         self.write("patches/lnl-01-no_auth.patch", "")
-        self.form_stops("missing", {"form_state": "any"})
-
-    def test_a_form_without_state_stops(self):
-        self.form_stops("replaced", {"keep": True, "no_auth": True})
+        self.stops(KEEP, "missing")
+        self.write("lnl-customizations.json", json.dumps({"selection": ["gone"]}))
+        self.stops(KEEP, "gone")
 
 
 if __name__ == "__main__":
